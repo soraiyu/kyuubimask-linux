@@ -15,10 +15,11 @@ freedesktop通知仕様には横取りフックがないため、通知デーモ
 
 - **mako**（Wayland/wlroots）: mako設定の `[mode=kyuubimask]` セクションを
   `makoctl mode` で切り替え。
-- **dunst**（X11/Wayland）: `kyuubimask on` で「あなたの `dunstrc` ＋
-  末尾にマスクルール」を生成し、`dunstctl reload <file>` で読み込み。
-  `kyuubimask off` で元の `dunstrc` に戻します。あなたの設定ファイル自体は
-  編集しません。
+- **dunst**（X11/Wayland）: `kyuubimask setup-dunst` で `dunstrc` の末尾に
+  マスクルールを追加し（バックアップ付き）、`kyuubimask on/off` で
+  `dunstctl rule kyuubimask enable/disable` を切り替えます。ルールは
+  dunst起動時に有効な状態で始まるため、OFFにするまでマスクされたままです。
+  共有前に切り替え忘れても漏れない、フェイルセーフな形です。
 
 マスク中はどの通知も `新しい通知` とだけ表示されます。アプリ名も件名も
 本文もアイコンも出ません。元の通知はデーモンの履歴に残るので、
@@ -27,8 +28,8 @@ freedesktop通知仕様には横取りフックがないため、通知デーモ
 ## 使い方
 
 ```sh
-# makoユーザーは最初に1回:
-./bin/kyuubimask setup-mako
+# 最初に1回、使っているデーモンに合わせて:
+./bin/kyuubimask setup-mako    # または ./bin/kyuubimask setup-dunst
 
 ./bin/kyuubimask on       # マスクON
 ./bin/kyuubimask off      # マスクOFF
@@ -49,9 +50,10 @@ xdg-desktop-portal-wlr 経由で画面共有中だけ自動ONにもできます
 - `mask_critical` — 緊急度criticalの通知もマスクする
   （`false` でcriticalだけ素通し。現状dunstのみ）
 
-設定変更後、makoは管理セクションを消して `setup-mako` を再実行するか、
-`[mode=kyuubimask]` を直接編集してください。dunstは次の
-`kyuubimask on` で反映されます。
+設定変更後は `setup-dunst` を再実行してください（管理ブロックを
+更新します。dunst 1.10未満では再起動が必要です）。makoは管理セクションを
+消して `setup-mako` を再実行するか、`[mode=kyuubimask]` を直接
+編集してください。
 
 ## 確認済み / 未確認
 
@@ -59,7 +61,10 @@ xdg-desktop-portal-wlr 経由で画面共有中だけ自動ONにもできます
 
 - マスクOFFでは通知の件名・本文が表示される
 - `kyuubimask on` 後は同じ通知が `新しい通知` だけになる
-- `kyuubimask off` で再び内容が表示され、ユーザーの `dunstrc` は無変更
+- `kyuubimask off` で再び内容が表示される。`dunstctl reload` のない
+  dunst 1.9.2（Ubuntu noble）で確認済みで、ルール切替方式なら動く
+- `mask_critical = false` ではcritical通知だけ内容が表示され、
+  通常通知はマスクされたまま（目視確認済み）
 - 設定生成のユニットテスト: `python3 -m unittest discover -s tests`
 
 未確認:

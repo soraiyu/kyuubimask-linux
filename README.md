@@ -19,10 +19,12 @@ tool does not replace your notification daemon. It toggles a
 
 - **mako** (Wayland/wlroots): a `[mode=kyuubimask]` section in the
   mako config, switched with `makoctl mode`.
-- **dunst** (X11/Wayland): `kyuubimask on` generates a config —
-  your `dunstrc` plus a masking rule appended last — and loads it
-  with `dunstctl reload <file>`. `kyuubimask off` reloads your
-  original `dunstrc`. Your own config file is never edited.
+- **dunst** (X11/Wayland): `kyuubimask setup-dunst` appends a
+  masking rule to the end of your `dunstrc` (backup kept);
+  `kyuubimask on/off` switches it with
+  `dunstctl rule kyuubimask enable/disable`. Rules start enabled
+  when dunst starts, so notifications are masked until you turn
+  mask off — fail-safe if you forget before sharing.
 
 In mask mode every notification shows only `新しい通知`
 ("new notification") — no app name, no summary, no body, no icon.
@@ -32,8 +34,8 @@ so you can read it after the meeting.
 ## Usage
 
 ```sh
-# mako users, once:
-./bin/kyuubimask setup-mako
+# once, depending on your daemon:
+./bin/kyuubimask setup-mako    # or: ./bin/kyuubimask setup-dunst
 
 ./bin/kyuubimask on       # mask mode on
 ./bin/kyuubimask off      # mask mode off
@@ -54,10 +56,10 @@ Copy `config/config.ini.example` to `~/.config/kyuubimask/config.ini`:
 - `mask_critical` — mask critical-urgency notifications too
   (set `false` to let critical ones show; dunst only for now)
 
-Note: after changing settings, mako users need to re-run
-`setup-mako` after removing the managed section, or edit the
-`[mode=kyuubimask]` section directly. dunst picks settings up on
-the next `kyuubimask on`.
+Note: after changing settings, re-run `setup-dunst` (it refreshes
+the managed block; restart dunst if yours is older than 1.10).
+mako users remove the managed section and re-run `setup-mako`,
+or edit the `[mode=kyuubimask]` section directly.
 
 ## Verified / not yet verified
 
@@ -66,8 +68,11 @@ screenshots in `docs/`):
 
 - With mask off, a notification shows its summary and body.
 - After `kyuubimask on`, the same notification shows only `新しい通知`.
-- After `kyuubimask off`, content shows again; the user's own
-  `dunstrc` was never modified.
+- After `kyuubimask off`, content shows again. Verified with
+  dunst 1.9.2 (Ubuntu noble), which has no `dunstctl reload`;
+  the rule-toggle approach works there.
+- With `mask_critical = false`, critical notifications show their
+  content while normal ones stay masked (checked visually).
 - Unit tests for config generation: `python3 -m unittest discover -s tests`
 
 Not yet verified:
