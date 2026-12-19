@@ -11,9 +11,9 @@ this tool does not replace your notification daemon. It toggles a
 
   mako   a [mode=kyuubimask] section in the mako config, switched with
          `makoctl mode -a/-r kyuubimask`.
-  dunst  a generated config = your dunstrc + a masking rule appended
-         last, loaded with `dunstctl reload <file>`. Turning mask off
-         reloads your original dunstrc. Your dunstrc is never edited.
+  dunst  a masking rule appended to your dunstrc once
+         (`kyuubimask setup-dunst`), switched with
+         `dunstctl rule kyuubimask enable/disable`.
 
 Fully offline. No network access, no telemetry.
 """
@@ -21,6 +21,7 @@ Fully offline. No network access, no telemetry.
 import argparse
 import configparser
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,63 +87,92 @@ def dunst_base_config() -> Path:
 
 def dunst_mask_rule(settings: dict) -> str:
     lines = [
-        "",
         MARKER,
         "[kyuubimask]",
         f'    format = "{mask_format(settings)}"',
         "    icon_position = off",
     ]
     if not settings["mask_critical"]:
-        # Critical notifications keep their original text. This rule is
-        # appended after the mask rule so it wins for urgency=critical.
+        # Critical notifications keep their original text. This rule
+        # comes after the mask rule so it wins for urgency=critical.
         lines += [
             "",
             "[kyuubimask-critical-pass]",
-            "    urgency = critical",
+            "    msg_urgency = critical",
             '    format = "<b>%s</b>\\n%b"',
         ]
     lines.append(MARKER_END)
     return "\n".join(lines) + "\n"
 
 
-def build_masked_dunstrc(settings: dict) -> Path:
-    """Write base dunstrc + mask rule to the state dir; return its path."""
-    base = dunst_base_config()
-    base_text = base.read_text(encoding="utf-8") if base.is_file() else ""
-    out_dir = state_home()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / "dunstrc.masked"
-    out.write_text(base_text + dunst_mask_rule(settings), encoding="utf-8")
-    return out
+def strip_managed_block(text: str) -> str:
+    """Remove a previously installed kyuubimask block, if present."""
+    pattern = re.compile(
+        re.escape(MARKER) + r".*?" + re.escape(MARKER_END) + r"\n?",
+        re.DOTALL,
+    )
+    return pattern.sub("", text)
 
 
-def dunst_reload(path: Path | None) -> None:
-    cmd = ["dunstctl", "reload"]
-    if path is not None:
-        cmd.append(str(path))
-    result = subprocess.run(cmd, capture_output=True, text=True)
+def setup_dunst(settings: dict) -> str:
+    """Append (or refresh) the mask rule at the end of dunstrc.
+
+    The rule must come last so it overrides any earlier `format`.
+    A backup of the previous dunstrc is kept next to it.
+    """
+    path = dunst_base_config()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+    cleaned = strip_managed_block(existing).rstrip("\n")
+    if existing:
+        backup = path.with_name(path.name + ".kyuubimask-backup")
+        backup.write_text(existing, encoding="utf-8")
+    new_text = (cleaned + "\n\n" if cleaned else "") + dunst_mask_rule(settings)
+    path.write_text(new_text, encoding="utf-8")
+
+    notes = [f"mask rule installed in {path}"]
+    # Make a running dunst pick the rule up if this version supports
+    # reload (dunst >= 1.10); older versions need a restart.
+    if shutil.which("dunstctl") and process_running("dunst"):
+        reload_result = subprocess.run(
+            ["dunstctl", "reload"], capture_output=True, text=True
+        )
+        if reload_result.returncode == 0:
+            notes.append("running dunst reloaded")
+            # Rules start enabled; default to mask off after setup.
+            dunst_set_mask(False, settings)
+            notes.append("mask is off; run `kyuubimask on` to enable")
+        else:
+            notes.append(
+                "restart dunst to load the rule, then run "
+                "`kyuubimask off` (rules start enabled = masked)"
+            )
+    else:
+        notes.append(
+            "start dunst, then run `kyuubimask off` "
+            "(rules start enabled = masked)"
+        )
+    return "; ".join(notes)
+
+
+def dunst_rule_set(rule: str, enabled: bool) -> None:
+    action = "enable" if enabled else "disable"
+    result = subprocess.run(
+        ["dunstctl", "rule", rule, action], capture_output=True, text=True
+    )
     if result.returncode != 0:
+        detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
         raise RuntimeError(
-            f"{' '.join(cmd)} failed: {result.stderr.strip() or result.stdout.strip()}"
+            f"dunstctl rule {rule} {action} failed: "
+            f"{detail[0] if detail else 'unknown error'} "
+            "(did you run `kyuubimask setup-dunst` and restart dunst?)"
         )
 
 
 def dunst_set_mask(enabled: bool, settings: dict) -> None:
-    if enabled:
-        dunst_reload(build_masked_dunstrc(settings))
-    else:
-        base = dunst_base_config()
-        # Reloading the original file restores normal display. If the
-        # user has no dunstrc, reload with no argument (built-in
-        # defaults) -- but dunst may remember the masked file path, so
-        # point it at an empty file in that case.
-        if base.is_file():
-            dunst_reload(base)
-        else:
-            empty = state_home() / "dunstrc.empty"
-            empty.parent.mkdir(parents=True, exist_ok=True)
-            empty.write_text("", encoding="utf-8")
-            dunst_reload(empty)
+    dunst_rule_set(MODE_NAME, enabled)
+    if not settings["mask_critical"]:
+        dunst_rule_set("kyuubimask-critical-pass", enabled)
 
 
 # ----------------------------------------------------------------- mako
@@ -252,8 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "command",
-        choices=["on", "off", "toggle", "status", "setup-mako", "print-snippets"],
-        help="on/off/toggle mask mode, show status, or set up mako config",
+        choices=["on", "off", "toggle", "status", "setup-mako", "setup-dunst", "print-snippets"],
+        help="on/off/toggle mask mode, show status, or set up mako/dunst config",
     )
     parser.add_argument(
         "--backend",
@@ -266,12 +296,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "print-snippets":
         print("# mako: append to ~/.config/mako/config")
         print(mako_snippet(settings))
-        print("# dunst: rule appended to a generated config on `kyuubimask on`")
+        print("# dunst: rule installed by `kyuubimask setup-dunst`")
         print(dunst_mask_rule(settings))
         return 0
 
     if args.command == "setup-mako":
         print(setup_mako(settings))
+        return 0
+
+    if args.command == "setup-dunst":
+        print(setup_dunst(settings))
         return 0
 
     backend = args.backend or detect_backend()

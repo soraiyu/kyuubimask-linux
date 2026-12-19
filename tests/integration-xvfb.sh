@@ -46,6 +46,7 @@ dbus-run-session -- bash -euo pipefail -c '
     export DISPLAY=:99
     sleep 1
 
+    "$REPO/bin/kyuubimask" setup-dunst
     dunst -config "$KYUUBIMASK_CONFIG_HOME/dunst/dunstrc" &
     DUNST_PID=$!
     sleep 1
@@ -55,7 +56,7 @@ dbus-run-session -- bash -euo pipefail -c '
     shot() {
         ffmpeg -hide_banner -loglevel error -y \
             -f x11grab -video_size 1280x800 -i "$DISPLAY" \
-            -frames:v 1 "$REPO/docs/$1"
+            -frames:v 1 -vf "crop=620:220:660:0" "$REPO/docs/$1"
         echo "screenshot: docs/$1"
     }
     notify_secret() {
@@ -65,6 +66,9 @@ dbus-run-session -- bash -euo pipefail -c '
     }
 
     echo "== 1. mask off (baseline: content visible) =="
+    # Rules start enabled, so turn mask off first.
+    "$REPO/bin/kyuubimask" off
+    "$REPO/bin/kyuubimask" status
     notify_secret
     shot before-mask.png
     dunstctl close-all; sleep 0.5

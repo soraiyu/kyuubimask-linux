@@ -54,22 +54,32 @@ class TestMaskRule(SandboxTestCase):
     def test_critical_pass_through_rule_comes_after_mask(self):
         settings = {**DEFAULTS, "mask_critical": False}
         rule = km.dunst_mask_rule(settings)
-        self.assertLess(rule.index("[kyuubimask]"), rule.index("urgency = critical"))
+        self.assertLess(rule.index("[kyuubimask]"), rule.index("msg_urgency = critical"))
 
-    def test_masked_dunstrc_appends_rule_after_user_config(self):
+    def test_setup_dunst_appends_rule_last_and_backs_up(self):
         dunstrc = self.config / "dunst" / "dunstrc"
         dunstrc.parent.mkdir(parents=True)
-        dunstrc.write_text('[global]\n    format = "<b>%s</b>\\n%b"\n', encoding="utf-8")
-        out = km.build_masked_dunstrc(DEFAULTS)
-        text = out.read_text(encoding="utf-8")
+        original = '[global]\n    format = "<b>%s</b>\\n%b"\n'
+        dunstrc.write_text(original, encoding="utf-8")
+
+        km.setup_dunst(DEFAULTS)
+        text = dunstrc.read_text(encoding="utf-8")
         # User config first, mask rule last so it wins.
         self.assertLess(text.index("[global]"), text.index("[kyuubimask]"))
-        # The user's own dunstrc is untouched.
-        self.assertNotIn("[kyuubimask]", dunstrc.read_text(encoding="utf-8"))
+        backup = dunstrc.with_name("dunstrc.kyuubimask-backup")
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
 
-    def test_masked_dunstrc_without_user_config(self):
-        out = km.build_masked_dunstrc(DEFAULTS)
-        self.assertIn("[kyuubimask]", out.read_text(encoding="utf-8"))
+        # Re-running refreshes the managed block instead of duplicating.
+        km.setup_dunst({**DEFAULTS, "mask_text": "Notification"})
+        text = dunstrc.read_text(encoding="utf-8")
+        self.assertEqual(text.count("[kyuubimask]"), 1)
+        self.assertIn("Notification", text)
+        self.assertIn("[global]", text)
+
+    def test_setup_dunst_without_existing_config(self):
+        km.setup_dunst(DEFAULTS)
+        dunstrc = self.config / "dunst" / "dunstrc"
+        self.assertIn("[kyuubimask]", dunstrc.read_text(encoding="utf-8"))
 
 
 class TestMakoSetup(SandboxTestCase):
