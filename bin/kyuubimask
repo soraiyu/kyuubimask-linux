@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""KyuubiMask for Linux (prototype).
+
+Masks desktop notification content so you can tell something arrived
+without the sender or body showing on screen -- the same idea as the
+Android KyuubiMask, adapted to how Linux notification daemons work.
+
+There is no interception hook in the freedesktop notification spec, so
+this tool does not replace your notification daemon. It toggles a
+"mask mode" in the daemon you already run:
+
+  mako   a [mode=kyuubimask] section in the mako config, switched with
+         `makoctl mode -a/-r kyuubimask`.
+  dunst  a generated config = your dunstrc + a masking rule appended
+         last, loaded with `dunstctl reload <file>`. Turning mask off
+         reloads your original dunstrc. Your dunstrc is never edited.
+
+Fully offline. No network access, no telemetry.
+"""
+
+import argparse
+import configparser
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MODE_NAME = "kyuubimask"
+DEFAULT_MASK_TEXT = "新しい通知"
+MARKER = "# --- kyuubimask (managed, do not edit inside) ---"
+MARKER_END = "# --- /kyuubimask ---"
+
+
+def config_home() -> Path:
+    override = os.environ.get("KYUUBIMASK_CONFIG_HOME")
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return Path(xdg) if xdg else Path.home() / ".config"
+
+
+def state_home() -> Path:
+    override = os.environ.get("KYUUBIMASK_STATE_HOME")
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "kyuubimask"
+
+
+def load_settings() -> dict:
+    """Read ~/.config/kyuubimask/config.ini, falling back to defaults."""
+    settings = {
+        "mask_text": DEFAULT_MASK_TEXT,
+        "show_app_name": False,
+        "mask_critical": True,
+    }
+    path = config_home() / "kyuubimask" / "config.ini"
+    if path.is_file():
+        parser = configparser.ConfigParser()
+        parser.read(path, encoding="utf-8")
+        if parser.has_section("kyuubimask"):
+            section = parser["kyuubimask"]
+            settings["mask_text"] = section.get("mask_text", settings["mask_text"])
+            settings["show_app_name"] = section.getboolean(
+                "show_app_name", settings["show_app_name"]
+            )
+            settings["mask_critical"] = section.getboolean(
+                "mask_critical", settings["mask_critical"]
+            )
+    return settings
+
+
+def mask_format(settings: dict) -> str:
+    if settings["show_app_name"]:
+        return f"<b>{settings['mask_text']}</b>\\n%a"
+    return f"<b>{settings['mask_text']}</b>"
+
+
+# ---------------------------------------------------------------- dunst
+
+def dunst_base_config() -> Path:
+    return config_home() / "dunst" / "dunstrc"
+
+
+def dunst_mask_rule(settings: dict) -> str:
+    lines = [
+        "",
+        MARKER,
+        "[kyuubimask]",
+        f'    format = "{mask_format(settings)}"',
+        "    icon_position = off",
+    ]
+    if not settings["mask_critical"]:
+        # Critical notifications keep their original text. This rule is
+        # appended after the mask rule so it wins for urgency=critical.
+        lines += [
+            "",
+            "[kyuubimask-critical-pass]",
+            "    urgency = critical",
+            '    format = "<b>%s</b>\\n%b"',
+        ]
+    lines.append(MARKER_END)
+    return "\n".join(lines) + "\n"
+
+
+def build_masked_dunstrc(settings: dict) -> Path:
+    """Write base dunstrc + mask rule to the state dir; return its path."""
+    base = dunst_base_config()
+    base_text = base.read_text(encoding="utf-8") if base.is_file() else ""
+    out_dir = state_home()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / "dunstrc.masked"
+    out.write_text(base_text + dunst_mask_rule(settings), encoding="utf-8")
+    return out
+
+
+def dunst_reload(path: Path | None) -> None:
+    cmd = ["dunstctl", "reload"]
+    if path is not None:
+        cmd.append(str(path))
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"{' '.join(cmd)} failed: {result.stderr.strip() or result.stdout.strip()}"
+        )
+
+
+def dunst_set_mask(enabled: bool, settings: dict) -> None:
+    if enabled:
+        dunst_reload(build_masked_dunstrc(settings))
+    else:
+        base = dunst_base_config()
+        # Reloading the original file restores normal display. If the
+        # user has no dunstrc, reload with no argument (built-in
+        # defaults) -- but dunst may remember the masked file path, so
+        # point it at an empty file in that case.
+        if base.is_file():
+            dunst_reload(base)
+        else:
+            empty = state_home() / "dunstrc.empty"
+            empty.parent.mkdir(parents=True, exist_ok=True)
+            empty.write_text("", encoding="utf-8")
+            dunst_reload(empty)
+
+
+# ----------------------------------------------------------------- mako
+
+def mako_config() -> Path:
+    return config_home() / "mako" / "config"
+
+
+def mako_snippet(settings: dict) -> str:
+    return (
+        f"{MARKER}\n"
+        f"[mode={MODE_NAME}]\n"
+        f"format={mask_format(settings)}\n"
+        "icons=0\n"
+        f"{MARKER_END}\n"
+    )
+
+
+def mako_set_mask(enabled: bool) -> None:
+    flag = "-a" if enabled else "-r"
+    result = subprocess.run(
+        ["makoctl", "mode", flag, MODE_NAME], capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"makoctl mode {flag} {MODE_NAME} failed: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+
+
+def mako_mask_active() -> bool:
+    result = subprocess.run(["makoctl", "mode"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return False
+    return MODE_NAME in result.stdout.split()
+
+
+def setup_mako(settings: dict) -> str:
+    """Append the mask-mode section to the mako config (idempotent)."""
+    path = mako_config()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if MARKER in existing:
+        return f"already set up: {path}"
+    if existing:
+        backup = path.with_name(path.name + ".kyuubimask-backup")
+        backup.write_text(existing, encoding="utf-8")
+    sep = "" if existing.endswith("\n") or not existing else "\n"
+    path.write_text(existing + sep + "\n" + mako_snippet(settings), encoding="utf-8")
+    if shutil.which("makoctl"):
+        subprocess.run(["makoctl", "reload"], capture_output=True, text=True)
+    return f"mask mode section added to {path}"
+
+
+# -------------------------------------------------------------- backends
+
+def process_running(name: str) -> bool:
+    return subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0
+
+
+def detect_backend() -> str | None:
+    forced = os.environ.get("KYUUBIMASK_BACKEND")
+    if forced:
+        return forced
+    if shutil.which("makoctl") and process_running("mako"):
+        return "mako"
+    if shutil.which("dunstctl") and process_running("dunst"):
+        return "dunst"
+    if shutil.which("makoctl"):
+        return "mako"
+    if shutil.which("dunstctl"):
+        return "dunst"
+    return None
+
+
+def state_file() -> Path:
+    return state_home() / "mask-state"
+
+
+def read_state() -> bool:
+    try:
+        return state_file().read_text(encoding="utf-8").strip() == "on"
+    except OSError:
+        return False
+
+
+def write_state(enabled: bool) -> None:
+    path = state_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("on\n" if enabled else "off\n", encoding="utf-8")
+
+
+def set_mask(enabled: bool, backend: str, settings: dict) -> None:
+    if backend == "mako":
+        mako_set_mask(enabled)
+    elif backend == "dunst":
+        dunst_set_mask(enabled, settings)
+    else:
+        raise RuntimeError(f"unknown backend: {backend}")
+    write_state(enabled)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="kyuubimask",
+        description="Mask Linux desktop notification content (mako/dunst).",
+    )
+    parser.add_argument(
+        "command",
+        choices=["on", "off", "toggle", "status", "setup-mako", "print-snippets"],
+        help="on/off/toggle mask mode, show status, or set up mako config",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=["mako", "dunst"],
+        help="force a backend instead of auto-detecting",
+    )
+    args = parser.parse_args(argv)
+    settings = load_settings()
+
+    if args.command == "print-snippets":
+        print("# mako: append to ~/.config/mako/config")
+        print(mako_snippet(settings))
+        print("# dunst: rule appended to a generated config on `kyuubimask on`")
+        print(dunst_mask_rule(settings))
+        return 0
+
+    if args.command == "setup-mako":
+        print(setup_mako(settings))
+        return 0
+
+    backend = args.backend or detect_backend()
+    if backend is None:
+        print(
+            "No supported notification daemon found (need mako or dunst).",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        if args.command == "status":
+            active = mako_mask_active() if backend == "mako" else read_state()
+            print(f"backend={backend} mask={'on' if active else 'off'}")
+        elif args.command == "on":
+            set_mask(True, backend, settings)
+            print(f"mask on ({backend})")
+        elif args.command == "off":
+            set_mask(False, backend, settings)
+            print(f"mask off ({backend})")
+        elif args.command == "toggle":
+            current = mako_mask_active() if backend == "mako" else read_state()
+            set_mask(not current, backend, settings)
+            print(f"mask {'off' if current else 'on'} ({backend})")
+    except RuntimeError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

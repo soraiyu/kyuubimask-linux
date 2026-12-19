@@ -1,0 +1,9 @@
+# Copy to ~/.config/kyuubimask/config.ini and edit.
+[kyuubimask]
+# Text shown instead of the notification content.
+mask_text = 新しい通知
+# Also show the sending app's name under the mask text.
+show_app_name = false
+# Mask critical-urgency notifications too. Set false to let
+# critical notifications show their real content (dunst only for now).
+mask_critical = true
